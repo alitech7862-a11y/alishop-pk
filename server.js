@@ -60,10 +60,13 @@ const requireAdmin = (req, res, next) =>
   isAdmin(req) ? next() : res.status(401).json({ error: "Login karo pehle." });
 
 // ---------- Public API ----------
+// API ka data kabhi cache na ho — admin mein hamesha taza order dikhe
+app.use("/api", (req, res, next) => { res.setHeader("Cache-Control", "no-store"); next(); });
 app.get("/api/site", (req, res) => {
   res.json({
     whatsappNumber: db.settings.whatsappNumber || "",
-    products: db.products,
+    products: db.products.filter((p) => !p.hidden)
+      .map((p) => ({ id: p.id, name: p.name, kind: p.kind, price: p.price })),
     passwordSet: Boolean(db.admin.hash),
   });
 });
@@ -162,6 +165,44 @@ app.put("/api/admin/site", requireAdmin, (req, res) => {
   if (!saveDb()) return res.status(500).json({ error: "Save nahi hua." });
   res.json({ ok: true });
 });
+// Admin: nayi cheez add karo (naam, price, photo) — website par foran dikhegi
+app.post("/api/admin/products", requireAdmin, (req, res) => {
+  const name = clean(req.body.name, 160);
+  const price = Math.round(Number(req.body.price) || 0);
+  const kind = req.body.kind === "fragrance" ? "fragrance" : "suit";
+  const description = clean(req.body.description, 600);
+  let image = String(req.body.image || "");
+  if (name.length < 2 || price <= 0) {
+    return res.status(400).json({ error: "Cheez ka naam aur sahi price likho." });
+  }
+  if (image && !/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(image)) {
+    return res.status(400).json({ error: "Photo sahi nahi hai, dobara lagao." });
+  }
+  if (image.length > 500000) {
+    return res.status(400).json({ error: "Photo bohat bari hai, chhoti photo lagao." });
+  }
+  if (!image) {
+    image = "data:image/svg+xml;utf8," + encodeURIComponent(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="1000">' +
+      '<rect width="100%" height="100%" fill="#efe7d8"/>' +
+      '<text x="50%" y="50%" font-family="Georgia,serif" font-size="54" fill="#8a7a5c" text-anchor="middle">Alishop.pk</text></svg>');
+  }
+  const id = db.products.reduce((m, p) => Math.max(m, Number(p.id) || 0), 11) + 1;
+  const product = { id, name, kind, price, description, image, added: true };
+  db.products.push(product);
+  if (!saveDb()) return res.status(500).json({ error: "Cheez save nahi hui, dobara try karo." });
+  res.json({ ok: true, product: { id, name, kind, price } });
+});
+// Admin: cheez delete karo (add ki hui hat jayegi, purani chhup jayegi)
+app.delete("/api/admin/products/:id", requireAdmin, (req, res) => {
+  const id = Number(req.params.id);
+  const cur = db.products.find((p) => p.id === id);
+  if (!cur) return res.status(404).json({ error: "Cheez nahi mili." });
+  if (cur.added) db.products = db.products.filter((p) => p.id !== id);
+  else cur.hidden = true;
+  if (!saveDb()) return res.status(500).json({ error: "Delete nahi hua, dobara try karo." });
+  res.json({ ok: true });
+});
 app.patch("/api/admin/orders/:id", requireAdmin, (req, res) => {
   const order = db.orders.find((o) => o.id === Number(req.params.id));
   if (!order) return res.status(404).json({ error: "Order nahi mila." });
@@ -185,6 +226,22 @@ function renderPage() {
   for (const p of db.products) {
     const re = new RegExp("(\\{id:" + p.id + ",name:\")[^\"]+(\",kind:\"[^\"]+\"[^}]*?price:)\\d+");
     html = html.replace(re, (m, g1, g2) => g1 + p.name.replace(/"/g, "") + g2 + p.price);
+  }
+  // Admin ki add ki hui cheezein sab se pehle dikhao, delete ki hui chhupao
+  const hiddenIds = db.products.filter((p) => p.hidden).map((p) => p.id);
+  const added = db.products.filter((p) => p.added && !p.hidden).map((p) => ({
+    id: p.id, name: p.name, kind: p.kind || "suit",
+    fabric: p.kind === "fragrance" ? "Fragrance" : "New Collection",
+    quality: "Premium Quality", price: p.price, compareAt: null,
+    description: p.description || "Alishop.pk ki nayi cheez — cash on delivery, poore Pakistan mein.",
+    colours: [], image: p.image, badge: "New Arrival", stockNote: "",
+    isNew: true, isBest: true, isPick: true,
+  }));
+  if (hiddenIds.length || added.length) {
+    html = html.replace("];\nvar FABRICS = [", () =>
+      "];\nPRODUCTS=" + JSON.stringify(added).replace(/</g, "\\u003c") +
+      ".concat(PRODUCTS.filter(function(p){return " + JSON.stringify(hiddenIds) +
+      ".indexOf(p.id)===-1}));\nvar FABRICS = [");
   }
   // Checkout: order server par save karo, phir wahi confirmation dikhao.
   // Item ka naam/price product ke andar hota hai — server ko seedhi shakal
@@ -270,7 +327,7 @@ function openAdmin(){
   };
 }
 function loadPanel(){
-  fetch("/api/admin/data").then(function(r){return r.json()}).then(function(d){
+  fetch("/api/admin/data",{cache:"no-store"}).then(function(r){return r.json()}).then(function(d){
     if(d.error){openAdmin();return;}
     var orders=d.orders.map(function(o){
       var items=o.lines.map(function(l){return esc(l.name)+(l.colour?" ("+esc(l.colour)+")":"")+" x"+l.qty+" — "+pkr(l.price*l.qty)}).join("<br>");
@@ -281,9 +338,13 @@ function loadPanel(){
         '<button data-done="'+o.id+'" style="'+btn+';padding:7px 12px;margin-top:8px">Complete Karo</button> '+
         '<button data-del="'+o.id+'" style="'+btn+';background:#b91c1c;padding:7px 12px;margin-top:8px">Delete</button></div>';
     }).join("")||"<p>Abhi koi order nahi hai.</p>";
-    var prods=d.products.map(function(p,i){
-      return '<div style="display:flex;gap:8px;margin:6px 0"><input data-pname="'+i+'" value="'+esc(p.name)+'" style="'+inp+';margin:0;flex:2">'+
-        '<input data-pprice="'+i+'" type="number" value="'+p.price+'" style="'+inp+';margin:0;flex:1"></div>';
+    var prods=d.products.filter(function(p){return !p.hidden}).map(function(p){
+      var i=d.products.indexOf(p);
+      return '<div style="display:flex;gap:8px;margin:6px 0;align-items:center">'+
+        (p.image?'<img src="'+p.image+'" alt="" style="width:44px;height:44px;object-fit:cover;border-radius:8px">':"")+
+        '<input data-pname="'+i+'" value="'+esc(p.name)+'" style="'+inp+';margin:0;flex:2">'+
+        '<input data-pprice="'+i+'" type="number" value="'+p.price+'" style="'+inp+';margin:0;flex:1">'+
+        '<button data-pdel="'+p.id+'" style="'+btn+';background:#b91c1c;padding:9px 12px">Delete</button></div>';
     }).join("");
     var el=overlay('<button id="aaSave" style="'+btn+';position:sticky;top:0;float:right">Save Karo</button>'+
       '<h2 style="margin:0 0 12px">Alishop.pk Admin Panel</h2>'+
@@ -291,18 +352,64 @@ function loadPanel(){
       '<h3 style="margin-top:22px">WhatsApp Number</h3>'+
       '<p style="color:#555;margin:0">Number daloge to website par WhatsApp button aa jayega. Khali rakho to button nahi dikhega.</p>'+
       '<input id="aaWa" placeholder="03xx-xxxxxxx" value="'+esc(d.settings.whatsappNumber||"")+'" style="'+inp+'">'+
-      '<h3>Cheezein aur Price</h3>'+prods+
+      '<h3 style="margin-top:22px">Nayi Cheez Add Karo</h3>'+
+      '<p style="color:#555;margin:0 0 8px">Naam, price aur photo lagao, Add dabao — cheez website par sab se pehle dikhegi aur order bhi ho sakegi.</p>'+
+      '<label>Cheez ka naam</label><input id="aaNewName" placeholder="e.g. Neela Boski Suit" style="'+inp+'">'+
+      '<label>Price (PKR)</label><input id="aaNewPrice" type="number" placeholder="e.g. 6500" style="'+inp+'">'+
+      '<label>Qisam</label><select id="aaNewKind" style="'+inp+'"><option value="suit">Suit / Kapra</option><option value="fragrance">Perfume</option></select>'+
+      '<label>Photo (phone se lagao)</label><input id="aaNewPhoto" type="file" accept="image/*" style="'+inp+'">'+
+      '<img id="aaNewPreview" alt="" style="display:none;width:120px;height:120px;object-fit:cover;border-radius:10px;margin:0 0 12px">'+
+      '<label>Tafseel (optional)</label><input id="aaNewDesc" placeholder="e.g. Full 4.5 metre, premium packing" style="'+inp+'">'+
+      '<button id="aaAdd" style="'+btn+'">Add Karo</button>'+
+      '<p id="aaAddMsg" style="color:#14532d" hidden></p>'+
+      '<h3 style="margin-top:22px">Cheezein aur Price</h3>'+prods+
       '<p id="aaMsg" style="color:#14532d" hidden></p>'+
       '<button id="aaClose2" style="'+btn+';background:#e7e2d5;color:#1c1a15">Band Karo</button>');
     el.querySelector("#aaClose2").onclick=function(){el.remove();location.reload();};
+    var newPhoto="";
+    el.querySelector("#aaNewPhoto").onchange=function(){
+      var f=this.files&&this.files[0];if(!f)return;
+      var img=new Image(),url=URL.createObjectURL(f);
+      img.onload=function(){
+        var max=800,sc=Math.min(1,max/Math.max(img.width,img.height));
+        var c=document.createElement("canvas");
+        c.width=Math.round(img.width*sc);c.height=Math.round(img.height*sc);
+        c.getContext("2d").drawImage(img,0,0,c.width,c.height);
+        newPhoto=c.toDataURL("image/jpeg",0.72);
+        var pv=el.querySelector("#aaNewPreview");pv.src=newPhoto;pv.style.display="block";
+        URL.revokeObjectURL(url);
+      };
+      img.src=url;
+    };
+    el.querySelector("#aaAdd").onclick=function(){
+      var m=el.querySelector("#aaAddMsg");
+      var body={name:el.querySelector("#aaNewName").value,
+        price:Number(el.querySelector("#aaNewPrice").value),
+        kind:el.querySelector("#aaNewKind").value,
+        description:el.querySelector("#aaNewDesc").value,image:newPhoto};
+      if(body.name.trim().length<2||!(body.price>0)){
+        m.style.color="#b91c1c";m.textContent="Naam aur sahi price likho.";m.hidden=false;return;}
+      this.disabled=true;this.textContent="Add ho raha hai...";
+      fetch("/api/admin/products",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})
+      .then(function(r){return r.json()}).then(function(x){
+        if(!x.ok)throw new Error(x.error||"Add nahi hua, dobara try karo.");
+        loadPanel();
+      }).catch(function(e){
+        var b=el.querySelector("#aaAdd");b.disabled=false;b.textContent="Add Karo";
+        m.style.color="#b91c1c";m.textContent=e.message;m.hidden=false;});
+    };
+    el.querySelectorAll("[data-pdel]").forEach(function(b){b.onclick=function(){
+      if(confirm("Ye cheez website se hata doon?"))
+        fetch("/api/admin/products/"+b.dataset.pdel,{method:"DELETE"}).then(loadPanel);};});
     el.querySelectorAll("[data-done]").forEach(function(b){b.onclick=function(){
       fetch("/api/admin/orders/"+b.dataset.done,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({status:"completed"})}).then(loadPanel);};});
     el.querySelectorAll("[data-del]").forEach(function(b){b.onclick=function(){
       if(confirm("Ye order delete kar doon?"))fetch("/api/admin/orders/"+b.dataset.del,{method:"DELETE"}).then(loadPanel);};});
     el.querySelector("#aaSave").onclick=function(){
-      var products=d.products.map(function(p,i){return{id:p.id,
-        name:el.querySelector('[data-pname="'+i+'"]').value,
-        price:Number(el.querySelector('[data-pprice="'+i+'"]').value)};});
+      var products=d.products.map(function(p,i){
+        var n=el.querySelector('[data-pname="'+i+'"]'),pr=el.querySelector('[data-pprice="'+i+'"]');
+        return n&&pr?{id:p.id,name:n.value,price:Number(pr.value)}:null;
+      }).filter(Boolean);
       fetch("/api/admin/site",{method:"PUT",headers:{"Content-Type":"application/json"},
         body:JSON.stringify({settings:{whatsappNumber:el.querySelector("#aaWa").value},products:products})})
       .then(function(r){return r.json()}).then(function(x){

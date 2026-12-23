@@ -177,15 +177,15 @@ app.delete("/api/admin/orders/:id", requireAdmin, (req, res) => {
 const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 let pageCache = null;
 function renderPage() {
-  const html0 = fs.readFileSync(path.join(__dirname, "public", "index.html"), "utf8");
+  const html0 = fs.readFileSync(path.join(__dirname, "views", "index.html"), "utf8");
   let html = html0;
   // Admin ki badli hui price / naam PRODUCTS mein laga do
   for (const p of db.products) {
     const re = new RegExp("(\\{id:" + p.id + ",name:\")[^\"]+(\",kind:\"[^\"]+\"[^}]*?price:)\\d+");
-    html = html.replace(re, "$1" + p.name.replace(/"/g, "") + "$2" + p.price);
+    html = html.replace(re, (m, g1, g2) => g1 + p.name.replace(/"/g, "") + g2 + p.price);
   }
   // Checkout: order server par save karo, phir wahi confirmation dikhao
-  html = html.replace("cart=[];renderBagBtn();openBag(order);",
+  html = html.replace("cart=[];renderBagBtn();openBag(order);", () =>
     "var _btn=document.querySelector('.place-btn');if(_btn){_btn.disabled=true;_btn.textContent='Order bhej raha hai...';}" +
     "fetch('/api/orders',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(order)})" +
     ".then(function(r){return r.json()}).then(function(d){" +
@@ -194,8 +194,8 @@ function renderPage() {
     ".catch(function(e){if(_btn){_btn.disabled=false;_btn.textContent='Place Order';}" +
     "errBox.textContent=e.message;errBox.hidden=false;});");
   html = html.replace("Offline file: your details are not sent or saved.",
-    "Your account is saved on Alishop.pk.");
-  html = html.replace("</body>", ADMIN_SCRIPT + "</body>");
+    () => "Your account is saved on Alishop.pk.");
+  html = html.replace("</body>", () => ADMIN_SCRIPT + "</body>");
   return html;
 }
 app.get("/", (req, res) => {

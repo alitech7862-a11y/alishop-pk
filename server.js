@@ -74,15 +74,17 @@ app.post("/api/orders", (req, res) => {
   const name = clean(b.name, 80), phone = clean(b.phone, 30);
   const city = clean(b.city, 80), address = clean(b.address, 400), note = clean(b.note, 300);
   const lines = Array.isArray(b.lines) ? b.lines.slice(0, 50).map((l) => ({
-    name: clean(l.name, 160), colour: clean(l.colour, 60),
+    // Checkout page item ko {product:{name,price},colour,qty} bhejta hai,
+    // seedha {name,price} bhi qabool karo — dono shakal mein order save ho.
+    name: clean(l.name || (l.product && l.product.name), 160), colour: clean(l.colour, 60),
     qty: Math.max(1, Math.min(99, Number(l.qty) || 1)),
-    price: Math.max(0, Number(l.price) || 0),
+    price: Math.max(0, Number(l.price != null ? l.price : (l.product && l.product.price)) || 0),
   })).filter((l) => l.name) : [];
   if (name.length < 2 || phone.replace(/\D/g, "").length < 10 || !city || address.length < 8 || !lines.length) {
     return res.status(400).json({ error: "Naam, sahi mobile number, city aur poora address likho." });
   }
   const subtotal = lines.reduce((t, l) => t + l.price * l.qty, 0);
-  const delivery = subtotal > 10000 ? 0 : 250;
+  const delivery = subtotal >= 10000 ? 0 : 250;
   const order = {
     id: Date.now(),
     code: "ALI-" + crypto.randomBytes(2).toString("hex").toUpperCase(),
@@ -184,14 +186,30 @@ function renderPage() {
     const re = new RegExp("(\\{id:" + p.id + ",name:\")[^\"]+(\",kind:\"[^\"]+\"[^}]*?price:)\\d+");
     html = html.replace(re, (m, g1, g2) => g1 + p.name.replace(/"/g, "") + g2 + p.price);
   }
-  // Checkout: order server par save karo, phir wahi confirmation dikhao
+  // Checkout: order server par save karo, phir wahi confirmation dikhao.
+  // Item ka naam/price product ke andar hota hai — server ko seedhi shakal
+  // mein bhejo, warna server order rok kar neeche error dikha deta tha.
+  // Button dabte hi ghayab ho jata hai taake dobara na dabe; sirf order
+  // na jaye to wapas aata hai taake banda dobara try kar sake.
   html = html.replace("cart=[];renderBagBtn();openBag(order);", () =>
-    "var _btn=document.querySelector('.place-btn');if(_btn){_btn.disabled=true;_btn.textContent='Order bhej raha hai...';}" +
-    "fetch('/api/orders',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(order)})" +
+    "var _btn=document.querySelector('.place-btn');" +
+    "if(_btn&&_btn.dataset.placing)return;if(_btn){_btn.dataset.placing='1';_btn.style.display='none';}" +
+    "errBox.hidden=true;" +
+    "var _payload={name:order.name,phone:order.phone,city:order.city,address:order.address,note:order.note," +
+    "lines:order.lines.map(function(l){return{name:l.product.name,colour:l.colour||'',qty:l.qty,price:l.product.price}})};" +
+    "fetch('/api/orders',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(_payload)})" +
     ".then(function(r){return r.json()}).then(function(d){" +
-    "if(!d.ok)throw new Error(d.error||'Order save nahi hua');" +
-    "order.orderNo=d.order.code;cart=[];renderBagBtn();openBag(order);})" +
-    ".catch(function(e){if(_btn){_btn.disabled=false;_btn.textContent='Place Order';}" +
+    "if(!d.ok)throw new Error(d.error||'Order nahi gaya, dobara try karo.');" +
+    "order.orderNo=d.order.code;order.total=d.order.total;order.delivery=d.order.delivery;order.subtotal=d.order.subtotal;" +
+    "cart=[];renderBagBtn();openBag(order);" +
+    "var _dl=document.getElementById('downloadOrder');if(_dl)_dl.style.display='none';" +
+    "var _placed=document.querySelector('.placed');" +
+    "if(_placed){var _det=document.createElement('p');" +
+    "_det.textContent=order.name+' · '+order.phone+' — '+order.address+', '+order.city+(order.note?' ('+order.note+')':'');" +
+    "var _cont=document.getElementById('continueBtn');" +
+    "if(_cont)_placed.insertBefore(_det,_cont);else _placed.appendChild(_det);}" +
+    "})" +
+    ".catch(function(e){if(_btn){delete _btn.dataset.placing;_btn.style.display='';}" +
     "errBox.textContent=e.message;errBox.hidden=false;});");
   html = html.replace("Offline file: your details are not sent or saved.",
     () => "Your account is saved on Alishop.pk.");

@@ -222,21 +222,6 @@ fetch("/api/site").then(function(r){return r.json()}).then(function(d){
   a.style.cssText="position:fixed;right:14px;bottom:14px;z-index:9998;background:#25D366;color:#fff;font:600 15px system-ui;padding:13px 18px;border-radius:999px;text-decoration:none;box-shadow:0 6px 20px rgba(0,0,0,.25)";
   document.body.appendChild(a);
 }).catch(function(){});
-/* Customer login / signup server se */
-document.addEventListener("submit",function(e){
-  var f=e.target;
-  if(f.id!=="authLoginForm"&&f.id!=="authSignupForm")return;
-  e.preventDefault();e.stopPropagation();
-  var signup=f.id==="authSignupForm";
-  var body=signup
-    ?{name:document.getElementById("authSignupName").value,email:document.getElementById("authSignupEmail").value,password:document.getElementById("authSignupPassword").value}
-    :{email:document.getElementById("authLoginEmail").value,password:document.getElementById("authLoginPassword").value};
-  var status=document.getElementById("authStatus"),txt=document.getElementById("authStatusText");
-  fetch(signup?"/api/auth/signup":"/api/auth/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})
-  .then(function(r){return r.json()}).then(function(d){
-    if(status&&txt){txt.textContent=d.ok?("Welcome, "+d.name+"!"):(d.error||"Dobara try karo.");status.hidden=false;}
-  }).catch(function(){if(status&&txt){txt.textContent="Server se rabta nahi hua, dobara try karo.";status.hidden=false;}});
-},true);
 /* Admin panel — footer ke Alishop.pk naam par tap */
 var logo=document.querySelector(".footer-logo");
 if(logo){logo.style.cursor="pointer";logo.title="";logo.addEventListener("click",openAdmin);}

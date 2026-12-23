@@ -1,0 +1,80 @@
+{
+  "settings": {
+    "whatsappNumber": ""
+  },
+  "products": [
+    {
+      "id": 1,
+      "name": "Raunaq — Four Season Wash & Wear",
+      "kind": "suit",
+      "price": 6999
+    },
+    {
+      "id": 2,
+      "name": "Safa — Four Season Wash & Wear",
+      "kind": "suit",
+      "price": 4999
+    },
+    {
+      "id": 3,
+      "name": "Sabz Bahar — Pure Winter Stuff",
+      "kind": "suit",
+      "price": 7000
+    },
+    {
+      "id": 4,
+      "name": "Shahi Safaid — Premium Latha",
+      "kind": "suit",
+      "price": 7500
+    },
+    {
+      "id": 5,
+      "name": "Sardiyon Wala — Winter Collection",
+      "kind": "suit",
+      "price": 6999
+    },
+    {
+      "id": 6,
+      "name": "Roz Marra — Wash & Wear",
+      "kind": "suit",
+      "price": 4499
+    },
+    {
+      "id": 7,
+      "name": "Garmi Dost — Soft Cotton",
+      "kind": "suit",
+      "price": 5499
+    },
+    {
+      "id": 8,
+      "name": "Eid Boski — Boski Finish",
+      "kind": "suit",
+      "price": 7999
+    },
+    {
+      "id": 9,
+      "name": "Ali Tester Box — Four Scents",
+      "kind": "fragrance",
+      "price": 3999
+    },
+    {
+      "id": 10,
+      "name": "Oud-e-Ali by Alishop.pk",
+      "kind": "fragrance",
+      "price": 3950
+    },
+    {
+      "id": 11,
+      "name": "Noir by Alishop.pk",
+      "kind": "fragrance",
+      "price": 4450
+    }
+  ],
+  "orders": [],
+  "customers": [],
+  "sessions": [],
+  "admin": {
+    "salt": null,
+    "hash": null
+  }
+}

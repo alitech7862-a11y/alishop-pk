@@ -20,19 +20,74 @@ function loadDb() {
     return JSON.parse(fs.readFileSync(SEED, "utf8"));
   }
 }
-function saveDb() {
-  try {
-    const tmp = DB_FILE + ".tmp";
-    fs.writeFileSync(tmp, JSON.stringify(db, null, 2));
-    fs.renameSync(tmp, DB_FILE);
-    return true;
-  } catch (e) { console.error("saveDb error", e.message); return false; }
-}
 let db = loadDb();
 db.orders = db.orders || []; db.customers = db.customers || [];
 db.sessions = db.sessions || []; db.products = db.products || [];
 db.settings = db.settings || { whatsappNumber: "" };
 db.admin = db.admin || { salt: null, hash: null };
+
+// Permanent storage: Vercel par /tmp reset ho jata hai, is liye poora data
+// Vercel Blob ke PRIVATE store (alishop-pk-data, free Hobby allowance) mein
+// save hota hai — admin password, WhatsApp number, orders aur add ki hui
+// cheezein server reset par nahi urti. Store project se connect hai, token
+// BLOB_READ_WRITE_TOKEN env mein Vercel khud lagata hai.
+const DB_BLOB = "alishop-db-v1.json";
+let blobSdk = null;
+if (process.env.BLOB_READ_WRITE_TOKEN) {
+  try { blobSdk = require("@vercel/blob"); }
+  catch (e) { console.error("blob sdk load error", e.message); }
+}
+// unknown = abhi check nahi hua, empty = store khali hai,
+// loaded = data aa gaya, error = parh nahi sakay (overwrite mat karo)
+let blobState = blobSdk ? "unknown" : "none";
+let lastBlobLoad = 0;
+async function loadFromBlob(force) {
+  if (!blobSdk) return false;
+  if (!force && blobState === "loaded" && Date.now() - lastBlobLoad < 3000) return true;
+  try {
+    const result = await blobSdk.get(DB_BLOB, { access: "private", useCache: false });
+    lastBlobLoad = Date.now();
+    if (!result || result.statusCode !== 200 || !result.stream) {
+      if (blobState !== "loaded") blobState = "empty";
+      return true;
+    }
+    const saved = JSON.parse(await new Response(result.stream).text());
+    db.orders = saved.orders || []; db.customers = saved.customers || [];
+    db.sessions = saved.sessions || [];
+    if (Array.isArray(saved.products) && saved.products.length) db.products = saved.products;
+    db.settings = saved.settings || db.settings;
+    db.admin = saved.admin || db.admin;
+    blobState = "loaded";
+    return true;
+  } catch (e) {
+    console.error("blob load error", e.message);
+    if (blobState !== "loaded") blobState = "error";
+    return false;
+  }
+}
+async function saveDb() {
+  let fsOk = true;
+  try {
+    const tmp = DB_FILE + ".tmp";
+    fs.writeFileSync(tmp, JSON.stringify(db, null, 2));
+    fs.renameSync(tmp, DB_FILE);
+  } catch (e) { console.error("saveDb fs error", e.message); fsOk = false; }
+  if (!blobSdk) return fsOk;
+  // Agar permanent data parha hi nahi ja saka to usay seed data se
+  // overwrite mat karo. Middleware har request se pehle parhta hai,
+  // is liye yahan state loaded ya empty hona chahiye.
+  if (blobState === "unknown" || blobState === "error") return false;
+  try {
+    await blobSdk.put(DB_BLOB, JSON.stringify(db), {
+      access: "private", allowOverwrite: true, addRandomSuffix: false,
+      contentType: "application/json",
+    });
+    blobState = "loaded"; lastBlobLoad = Date.now();
+    return true;
+  } catch (e) { console.error("blob save error", e.message); return false; }
+}
+// Har request se pehle permanent data taza parho (3 second cache per instance)
+app.use(async (req, res, next) => { await loadFromBlob(false); next(); });
 
 const clean = (v, max = 500) => String(v ?? "").trim().slice(0, max);
 const hashPw = (pw, salt) => crypto.scryptSync(pw, salt, 64).toString("hex");
@@ -41,12 +96,12 @@ function pwOk(pw, salt, hash) {
   const a = Buffer.from(hashPw(pw, salt), "hex"), b = Buffer.from(hash, "hex");
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
-function makeSession(res) {
+async function makeSession(res) {
   const token = crypto.randomBytes(32).toString("hex");
   const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
   db.sessions = db.sessions.filter((s) => s.expires > Date.now());
   db.sessions.push({ tokenHash, expires: Date.now() + 30 * 24 * 3600 * 1000 });
-  saveDb();
+  await saveDb();
   res.setHeader("Set-Cookie",
     `alishop_admin=${token}; HttpOnly; Path=/; Max-Age=${30 * 24 * 3600}; SameSite=Lax`);
 }
@@ -72,7 +127,7 @@ app.get("/api/site", (req, res) => {
 });
 
 // Customer order — server par save hota hai (Cash on Delivery)
-app.post("/api/orders", (req, res) => {
+app.post("/api/orders", async (req, res) => {
   const b = req.body || {};
   const name = clean(b.name, 80), phone = clean(b.phone, 30);
   const city = clean(b.city, 80), address = clean(b.address, 400), note = clean(b.note, 300);
@@ -97,12 +152,12 @@ app.post("/api/orders", (req, res) => {
     createdAt: new Date().toISOString(),
   };
   db.orders.unshift(order);
-  if (!saveDb()) return res.status(500).json({ error: "Order save nahi hua, dobara try karo." });
+  if (!(await saveDb())) { db.orders = db.orders.filter((o) => o.id !== order.id); return res.status(500).json({ error: "Order save nahi hua, dobara try karo." }); }
   res.json({ ok: true, order });
 });
 
 // Customer login / sign up
-app.post("/api/auth/signup", (req, res) => {
+app.post("/api/auth/signup", async (req, res) => {
   const name = clean(req.body.name, 80), email = clean(req.body.email, 120).toLowerCase();
   const password = String(req.body.password || "");
   if (name.length < 2 || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) || password.length < 6) {
@@ -113,7 +168,7 @@ app.post("/api/auth/signup", (req, res) => {
   }
   const salt = crypto.randomBytes(16).toString("hex");
   db.customers.push({ id: Date.now(), name, email, salt, hash: hashPw(password, salt) });
-  saveDb();
+  await saveDb();
   res.json({ ok: true, name });
 });
 app.post("/api/auth/login", (req, res) => {
@@ -127,19 +182,19 @@ app.post("/api/auth/login", (req, res) => {
 });
 
 // ---------- Admin ----------
-app.post("/api/admin/login", (req, res) => {
+app.post("/api/admin/login", async (req, res) => {
   const password = String(req.body.password || "");
   if (password.length < 4) return res.status(400).json({ error: "Password kam se kam 4 harf ka rakho." });
   if (!db.admin.hash) { // pehli dafa: yehi password admin password ban jayega
     db.admin.salt = crypto.randomBytes(16).toString("hex");
     db.admin.hash = hashPw(password, db.admin.salt);
-    saveDb(); makeSession(res);
+    await saveDb(); await makeSession(res);
     return res.json({ ok: true, firstTime: true });
   }
   if (!pwOk(password, db.admin.salt, db.admin.hash)) {
     return res.status(401).json({ error: "Password ghalat hai." });
   }
-  makeSession(res);
+  await makeSession(res);
   res.json({ ok: true });
 });
 app.post("/api/admin/logout", requireAdmin, (req, res) => {
@@ -150,7 +205,7 @@ app.get("/api/admin/data", requireAdmin, (req, res) => {
   res.json({ settings: db.settings, products: db.products, orders: db.orders,
              customers: db.customers.map((c) => ({ name: c.name, email: c.email })) });
 });
-app.put("/api/admin/site", requireAdmin, (req, res) => {
+app.put("/api/admin/site", requireAdmin, async (req, res) => {
   db.settings.whatsappNumber = clean((req.body.settings || {}).whatsappNumber, 30);
   if (Array.isArray(req.body.products)) {
     for (const p of req.body.products) {
@@ -162,11 +217,11 @@ app.put("/api/admin/site", requireAdmin, (req, res) => {
       }
     }
   }
-  if (!saveDb()) return res.status(500).json({ error: "Save nahi hua." });
+  if (!(await saveDb())) return res.status(500).json({ error: "Save nahi hua." });
   res.json({ ok: true });
 });
 // Admin: nayi cheez add karo (naam, price, photo) — website par foran dikhegi
-app.post("/api/admin/products", requireAdmin, (req, res) => {
+app.post("/api/admin/products", requireAdmin, async (req, res) => {
   const name = clean(req.body.name, 160);
   const price = Math.round(Number(req.body.price) || 0);
   const kind = req.body.kind === "fragrance" ? "fragrance" : "suit";
@@ -190,29 +245,29 @@ app.post("/api/admin/products", requireAdmin, (req, res) => {
   const id = db.products.reduce((m, p) => Math.max(m, Number(p.id) || 0), 11) + 1;
   const product = { id, name, kind, price, description, image, added: true };
   db.products.push(product);
-  if (!saveDb()) return res.status(500).json({ error: "Cheez save nahi hui, dobara try karo." });
+  if (!(await saveDb())) return res.status(500).json({ error: "Cheez save nahi hui, dobara try karo." });
   res.json({ ok: true, product: { id, name, kind, price } });
 });
 // Admin: cheez delete karo (add ki hui hat jayegi, purani chhup jayegi)
-app.delete("/api/admin/products/:id", requireAdmin, (req, res) => {
+app.delete("/api/admin/products/:id", requireAdmin, async (req, res) => {
   const id = Number(req.params.id);
   const cur = db.products.find((p) => p.id === id);
   if (!cur) return res.status(404).json({ error: "Cheez nahi mili." });
   if (cur.added) db.products = db.products.filter((p) => p.id !== id);
   else cur.hidden = true;
-  if (!saveDb()) return res.status(500).json({ error: "Delete nahi hua, dobara try karo." });
+  if (!(await saveDb())) return res.status(500).json({ error: "Delete nahi hua, dobara try karo." });
   res.json({ ok: true });
 });
-app.patch("/api/admin/orders/:id", requireAdmin, (req, res) => {
+app.patch("/api/admin/orders/:id", requireAdmin, async (req, res) => {
   const order = db.orders.find((o) => o.id === Number(req.params.id));
   if (!order) return res.status(404).json({ error: "Order nahi mila." });
   if (["new", "in_progress", "completed"].includes(req.body.status)) order.status = req.body.status;
-  saveDb();
+  await saveDb();
   res.json({ ok: true });
 });
-app.delete("/api/admin/orders/:id", requireAdmin, (req, res) => {
+app.delete("/api/admin/orders/:id", requireAdmin, async (req, res) => {
   db.orders = db.orders.filter((o) => o.id !== Number(req.params.id));
-  saveDb();
+  await saveDb();
   res.json({ ok: true });
 });
 
